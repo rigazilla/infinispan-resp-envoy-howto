@@ -1,0 +1,53 @@
+# Envoy Deployment + Service for the DOWNSTREAM-SECURED RESP proxy.
+# Mounts: the ConfigMap (envoy.yaml), the TLS server cert (`envoy-tls` Secret → /certs),
+# and the client password (`envoy-downstream-auth` Secret → /auth). Create both Secrets first
+# (see the how-to). Requires Envoy ≥ 1.40 for `protocol_version: RESP3`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: envoy-redis-proxy-tls
+  namespace: resp-demo
+  labels: { app: envoy-redis-proxy-tls }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: envoy-redis-proxy-tls }
+  template:
+    metadata:
+      labels: { app: envoy-redis-proxy-tls }
+    spec:
+      containers:
+      - name: envoy
+        image: envoyproxy/envoy:v1.40.2      # released; has protocol_version: RESP3 (see ../VERSIONS.md)
+        args: ["-c", "/etc/envoy/envoy.yaml", "--service-cluster", "resp-proxy-tls"]
+        ports:
+        - { name: redis, containerPort: 6379 }
+        - { name: admin, containerPort: 9901 }
+        volumeMounts:
+        - { name: envoy-config, mountPath: /etc/envoy, readOnly: true }
+        - { name: tls, mountPath: /certs, readOnly: true }
+        - { name: auth, mountPath: /auth, readOnly: true }
+      volumes:
+      - name: envoy-config
+        configMap:
+          name: envoy-redis-proxy-tls
+      - name: tls
+        secret:
+          secretName: envoy-tls
+      - name: auth
+        secret:
+          secretName: envoy-downstream-auth
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: envoy-redis-proxy-tls
+  namespace: resp-demo
+  labels: { app: envoy-redis-proxy-tls }
+spec:
+  # Change to LoadBalancer (or add an OpenShift Route) to expose externally — the whole point.
+  type: ClusterIP
+  selector: { app: envoy-redis-proxy-tls }
+  ports:
+  - { name: redis, port: 6379, targetPort: 6379 }
+  - { name: admin, port: 9901, targetPort: 9901 }

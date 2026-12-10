@@ -1,0 +1,15 @@
+# Scratch credential / certificate files created while following the how-tos.
+# These are generated locally during the TLS+auth guides and must never be committed.
+identities-batch
+tls.crt
+tls.key
+*.key
+*.keystore
+*.p12
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

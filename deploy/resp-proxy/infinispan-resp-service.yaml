@@ -1,0 +1,20 @@
+# T003b — Service exposing Infinispan's dedicated RESP port (6379) to the Envoy proxy.
+#
+# The chart creates a `infinispan` Service on 11222 only; RESP lives on its own socket-binding
+# (port 6379, see infinispan-values.yaml). Envoy's envoy.clusters.redis cluster seeds its CLUSTER
+# SLOTS discovery at THIS Service. The selector targets the chart's Infinispan pods.
+#
+# ✅ VALIDATED LIVE 2026-12-09: Envoy discovered membership_healthy=3 through this Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: infinispan-resp
+  namespace: resp-demo
+spec:
+  selector:
+    app: infinispan-pod
+    clusterName: infinispan        # matches `helm install infinispan ...` (the release name)
+  ports:
+  - name: resp
+    port: 6379
+    targetPort: 6379

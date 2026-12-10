@@ -1,0 +1,74 @@
+# T003 — Infinispan Helm values for the RESP-proxy how-to.
+# Chart: openshift-helm-charts/infinispan @ 0.9.0 (appVersion 16.2 → server 16.2.3)
+#
+#   helm repo add openshift-helm-charts https://charts.openshift.io/
+#   helm install infinispan openshift-helm-charts/infinispan \
+#     --version 0.9.0 -n resp-demo -f deploy/resp-proxy/infinispan-values.yaml
+#
+# ✅ VALIDATED LIVE 2026-12-09 on kind (k8s v1.33.1): 3 nodes Ready, RESP serves no-auth on a
+#    DEDICATED port 6379, respCache present with the CRC16 partitioner, REST distribution oracle
+#    works, and Envoy owner-pinning works end-to-end (8/8 keys). See research.md "✅ WORKING
+#    CONFIGURATION".
+#
+# CRITICAL — why a dedicated RESP port (6379):
+#   * Envoy's `envoy.clusters.redis` discovery connection, when pointed at the shared single port
+#     11222, is misread by Infinispan's protocol detector as HTTP, so CLUSTER SLOTS is answered with
+#     `HTTP/1.1 404` and Envoy discovers zero hosts. Giving RESP its own socket-binding removes the
+#     ambiguity (a normal RESP3 client works on 11222, but Envoy's discovery connection does not).
+#   * The resp-connector MUST live INSIDE the default endpoint with its own `socket-binding` — a
+#     SEPARATE endpoint fails to start ("There must be a REST route!"). REST/HotRod stay on 11222
+#     (used for the REST distribution oracle). This mirrors the server's own infinispan-resp.xml.
+#
+# Other notes learned from the live run:
+#   * RESP is NOT on by default in this chart config — you MUST add the `resp` connector (below).
+#   * Overriding deploy.infinispan replaces the server endpoints list, so we define a single
+#     no-auth endpoint. The default `server.security` realms remain but are unreferenced (harmless).
+#   * respCache is auto-created by the resp connector and already uses RESPHashFunctionPartitioner.
+#   * The chart creates a `infinispan` Service on 11222 only. Expose the RESP port 6379 with the
+#     separate manifest deploy/resp-proxy/infinispan-resp-service.yaml (Envoy seeds at that Service).
+
+images:
+  server: quay.io/infinispan/server:16.2   # pin an immutable patch (16.2.3) in VERSIONS.md
+
+deploy:
+  replicas: 3
+
+  # Plain Kubernetes: "" disables external routing (no OpenShift Route). Use `kubectl port-forward`.
+  expose:
+    type: ""
+
+  # TLS is OFF by default — leave deploy.ssl.* unset for plaintext.
+
+  # Complete server config: a single plaintext (no securityRealm) endpoint exposing rest + hotrod on
+  # the shared port 11222 and resp on its OWN port 6379, with authorization disabled. DEV ONLY.
+  infinispan:
+    cacheContainer:
+      name: default
+      security: null                 # disable authorization
+      transport:
+        cluster: ${infinispan.cluster.name:cluster}
+        node-name: ${infinispan.node.name:}
+        stack: kubernetes
+    server:
+      endpoints:
+      - socketBinding: default
+        connectors:
+          rest:
+            restConnector:
+          hotrod:
+            hotrodConnector:
+          resp:
+            respConnector:           # REQUIRED — RESP is not enabled by default here
+              socketBinding: resp    # dedicated port (see "CRITICAL" note above)
+      interfaces:
+      - inetAddress:
+          value: ${infinispan.bind.address:127.0.0.1}
+        name: public
+      socketBindings:
+        defaultInterface: public
+        portOffset: ${infinispan.socket.binding.port-offset:0}
+        socketBinding:
+        - name: default
+          port: 11222
+        - name: resp
+          port: 6379

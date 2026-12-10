@@ -1,0 +1,5 @@
+# T006 — single namespace for the whole how-to (FR-008)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: resp-demo

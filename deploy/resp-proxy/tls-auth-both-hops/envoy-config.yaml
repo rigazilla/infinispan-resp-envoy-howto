@@ -1,0 +1,82 @@
+# Envoy bootstrap for the BOTH-HOPS-SECURED RESP proxy (production-security model).
+#   * Downstream (client ↔ Envoy): TLS (server cert from `envoy-tls`) + password (from `envoy-auth`).
+#   * Upstream (Envoy ↔ Infinispan): TLS (UpstreamTlsContext) + auth (RedisProtocolOptions, service
+#     account creds from `envoy-auth`). Both the CLUSTER SLOTS discovery conn and data conns use them.
+#
+# ✅ Live-validated end-to-end on kind 2026-12-10 (Envoy 1.40.2, 3-node Infinispan 16.2.3):
+#    upstream membership_healthy=3 + ssl.handshake>=3 (cumulative, varies) + resp3_hello_failure=0; downstream plaintext
+#    refused / TLS-no-auth NOAUTH / TLS+auth OK; owner-pinning intact. Requires Envoy ≥ 1.40.
+#
+# ⚠️ Upstream TLS here does NOT verify the server cert (no validation_context). Hosts are discovered
+#    by pod IP via CLUSTER SLOTS, so a cert SAN won't match — proper upstream validation is an open
+#    production item (see the how-to's "production checklist"). Encryption is active; trust is not.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: envoy-redis-proxy-prod
+  namespace: resp-demo
+data:
+  envoy.yaml: |
+    admin:
+      address: { socket_address: { address: 0.0.0.0, port_value: 9901 } }
+
+    static_resources:
+      listeners:
+      - name: redis_listener
+        address: { socket_address: { address: 0.0.0.0, port_value: 6379 } }
+        filter_chains:
+        - filters:
+          - name: envoy.filters.network.redis_proxy
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.network.redis_proxy.v3.RedisProxy
+              stat_prefix: ispn_resp
+              protocol_version: RESP3
+              downstream_auth_passwords:
+              - filename: /auth/downstream-password
+              settings:
+                op_timeout: 5s
+                enable_command_stats: true
+              prefix_routes:
+                catch_all_route:
+                  cluster: infinispan_resp
+          # Downstream TLS (client ↔ Envoy): terminate client TLS with the mounted server cert.
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                - certificate_chain: { filename: /certs/tls.crt }
+                  private_key: { filename: /certs/tls.key }
+
+      clusters:
+      - name: infinispan_resp
+        cluster_type:
+          name: envoy.clusters.redis
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.clusters.redis.v3.RedisClusterConfig
+            cluster_refresh_rate: 5s
+            cluster_refresh_timeout: 3s
+        connect_timeout: 3s
+        lb_policy: CLUSTER_PROVIDED
+        load_assignment:
+          cluster_name: infinispan_resp
+          endpoints:
+          - lb_endpoints:
+            - endpoint:
+                address:
+                  socket_address:
+                    address: infinispan-resp.resp-demo.svc.cluster.local
+                    port_value: 6379
+        # Upstream auth (Envoy ↔ Infinispan): service-account creds Envoy uses to authenticate.
+        typed_extension_protocol_options:
+          envoy.filters.network.redis_proxy:
+            "@type": type.googleapis.com/envoy.extensions.filters.network.redis_proxy.v3.RedisProtocolOptions
+            auth_username: { filename: /auth/upstream-username }
+            auth_password: { filename: /auth/upstream-password }
+        # Upstream TLS (Envoy ↔ Infinispan). No validation_context → encrypted but server cert NOT
+        # verified (see header note + the how-to's production checklist).
+        transport_socket:
+          name: envoy.transport_sockets.tls
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext

@@ -1,0 +1,43 @@
+# T005 — stock Envoy Deployment + Service for the Redis proxy.
+# Image is pinned per deploy/resp-proxy/VERSIONS.md.
+# Requires an Envoy with `protocol_version: RESP3` (RedisProxy). ✅ Available in released Envoy
+# 1.40.2 (validated live 2026-12-09). It is absent from 1.36/1.37/1.38; 1.40.2 is the tested pin.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: envoy-redis-proxy
+  namespace: resp-demo
+  labels: { app: envoy-redis-proxy }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: envoy-redis-proxy }
+  template:
+    metadata:
+      labels: { app: envoy-redis-proxy }
+    spec:
+      containers:
+      - name: envoy
+        image: envoyproxy/envoy:v1.40.2       # released; has `protocol_version: RESP3` (see VERSIONS.md)
+        args: ["-c", "/etc/envoy/envoy.yaml", "--service-cluster", "resp-proxy"]
+        ports:
+        - { name: redis, containerPort: 6379 }
+        - { name: admin, containerPort: 9901 }
+        volumeMounts:
+        - { name: envoy-config, mountPath: /etc/envoy, readOnly: true }
+      volumes:
+      - name: envoy-config
+        configMap:
+          name: envoy-redis-proxy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: envoy-redis-proxy
+  namespace: resp-demo
+  labels: { app: envoy-redis-proxy }
+spec:
+  selector: { app: envoy-redis-proxy }
+  ports:
+  - { name: redis, port: 6379, targetPort: 6379 }
+  - { name: admin, port: 9901, targetPort: 9901 }

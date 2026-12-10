@@ -1,0 +1,85 @@
+# Infinispan helm values for the BOTH-HOPS-SECURED RESP proxy (production-security model).
+# Chart: openshift-helm-charts/infinispan @ 0.9.0 (server 16.2.3). Differs from the base
+# ../infinispan-values.yaml by ENABLING auth + TLS on the dedicated RESP connector.
+#
+#   kubectl create secret generic resp-identities -n resp-demo \
+#     --from-file=identities-batch=identities-batch     # file: "user create myuser -p mypassword -g admin"
+#   helm install infinispan openshift-helm-charts/infinispan --version 0.9.0 -n resp-demo \
+#     -f deploy/resp-proxy/tls-auth-both-hops/infinispan-values.yaml
+#
+# ✅ Live-validated end-to-end on kind 2026-12-10 (Envoy 1.40.2): RESP comes up
+#    `rediss://…:6379, TLS, auth=RESP`; direct access without creds → NOAUTH; Envoy discovers all 3
+#    nodes over TLS+auth and owner-pins. Requires Envoy ≥ 1.40 on the proxy side.
+#
+# KEY POINTS (both are non-obvious):
+#   * TLS on a DEDICATED-port resp-connector needs an explicit `encryption:` block — it is NOT
+#     inherited from the endpoint's security realm (that inheritance is single-port only).
+#   * The self-signed keystore is generated into the WRITABLE data path (infinispan.server.data.path);
+#     the config path (/etc/config) is a read-only ConfigMap mount, so the server cannot write there.
+#   * Credentials come from the chart's identities-batch Secret (`deploy.security.secretName`). The
+#     `user create` entry is hashed; RESP `AUTH` (plaintext) still verifies against it — no plainText.
+#   * For PRODUCTION, replace the self-signed cert with a CA-issued one (cert-manager) — see the how-to.
+
+images:
+  server: quay.io/infinispan/server:16.2
+
+deploy:
+  replicas: 3
+  expose:
+    type: ""
+
+  # Credentials: a Secret whose `identities-batch` key creates the RESP user (see how-to step 1).
+  security:
+    secretName: resp-identities
+
+  infinispan:
+    cacheContainer:
+      name: default
+      security: null                       # authorization off; authentication is enforced at the endpoint
+      transport:
+        cluster: ${infinispan.cluster.name:cluster}
+        node-name: ${infinispan.node.name:}
+        stack: kubernetes
+    server:
+      endpoints:
+      - socketBinding: default
+        securityRealm: default             # auth + TLS for REST/HotRod on 11222
+        connectors:
+          rest:
+            restConnector:
+          hotrod:
+            hotrodConnector:
+          resp:
+            respConnector:
+              socketBinding: resp           # dedicated RESP port 6379
+              encryption:                   # REQUIRED for TLS on a dedicated-port connector
+                securityRealm: default
+      interfaces:
+      - inetAddress:
+          value: ${infinispan.bind.address:127.0.0.1}
+        name: public
+      security:
+        securityRealms:
+        - name: default
+          serverIdentities:
+            ssl:
+              keystore:
+                path: server.pfx
+                relativeTo: infinispan.server.data.path   # writable (config path is read-only)
+                password: password
+                alias: server
+                generateSelfSignedCertificateHost: localhost   # DEV ONLY — use a real cert in prod
+          propertiesRealm:
+            groupsAttribute: Roles
+            userProperties:
+              path: users.properties        # created by the identities-batch at startup
+            groupProperties:
+              path: groups.properties
+      socketBindings:
+        defaultInterface: public
+        portOffset: ${infinispan.socket.binding.port-offset:0}
+        socketBinding:
+        - name: default
+          port: 11222
+        - name: resp
+          port: 6379

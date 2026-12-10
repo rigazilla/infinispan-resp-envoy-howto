@@ -1,0 +1,69 @@
+# T004 — Envoy bootstrap config for the stock Redis proxy, as a ConfigMap.
+#
+# ✅ WORKS (live-validated 2026-12-09): with Infinispan 16.2.3 on a DEDICATED RESP port (6379) this
+#    config gives end-to-end owner-pinning — Envoy discovers all 3 nodes via CLUSTER SLOTS and routes
+#    each key to its Infinispan primary owner (8/8 keys verified). See research.md "✅ WORKING
+#    CONFIGURATION".
+#
+# ⚠️ ENVOY VERSION REQUIREMENT: `protocol_version: RESP3` is MANDATORY (Infinispan RESP is RESP3-only;
+#    Envoy's redis_proxy is otherwise RESP2-only and the upstream connection is dropped). That field is
+#    ABSENT from 1.36/1.37/1.38 but ✅ PRESENT in released Envoy 1.40.2 (validated live 2026-12-09:
+#    `envoy --mode validate` → OK, and SET/GET + owner-pinning work). Pin ≥ 1.40.2. See VERSIONS.md.
+#
+# Shape verified against Envoy 1.40.2 docs/proto (see contracts/routing-contract.md, research D7).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: envoy-redis-proxy
+  namespace: resp-demo
+data:
+  envoy.yaml: |
+    admin:
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 9901 }
+
+    static_resources:
+      listeners:
+      - name: redis_listener
+        address:
+          socket_address: { address: 0.0.0.0, port_value: 6379 }
+        filter_chains:
+        - filters:
+          - name: envoy.filters.network.redis_proxy
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.network.redis_proxy.v3.RedisProxy
+              stat_prefix: ispn_resp
+              # RESP3 upstream negotiation — REQUIRED for Infinispan (dev/main-only field, see header).
+              protocol_version: RESP3
+              settings:
+                op_timeout: 5s
+                # Per-command counters so US2 can observe traffic distribution.
+                enable_command_stats: true
+                # NOTE: hashtag extraction is hardcoded ON in envoy.clusters.redis mode;
+                # `enable_hashtagging` is ignored on this path (research D7a). Non-hashtag keys
+                # hash whole-key and match Infinispan. Hashtag keys are unsupported (FR-009).
+              prefix_routes:
+                catch_all_route:
+                  cluster: infinispan_resp
+
+      clusters:
+      - name: infinispan_resp
+        # Built-in Redis Cluster cluster type: discovers topology by polling CLUSTER SLOTS.
+        cluster_type:
+          name: envoy.clusters.redis
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.clusters.redis.v3.RedisClusterConfig
+            cluster_refresh_rate: 5s
+            cluster_refresh_timeout: 3s
+        connect_timeout: 1s
+        lb_policy: CLUSTER_PROVIDED
+        load_assignment:
+          cluster_name: infinispan_resp
+          endpoints:
+          - lb_endpoints:
+            - endpoint:
+                address:
+                  socket_address:
+                    # Seed = Infinispan DEDICATED RESP Service (infinispan-resp-service.yaml) on 6379.
+                    address: infinispan-resp.resp-demo.svc.cluster.local
+                    port_value: 6379
